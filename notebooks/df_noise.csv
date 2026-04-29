@@ -1,4 +1,4 @@
-episode_len,episode_id,hour,horizon,noise,sigma,noisescaled,std,noise_shape_0,noise_shape_1
+episode_len,episode_id,hour,horizon,noise,sigma,noise scaled,std,noise_shape_0,noise_shape_1
 2184,0,0,0,0.3047171,3.6329932,1.1070352,1.0141383,2184,24
 2184,0,0,1,-1.0399841,4.309401,-4.4817085,1.0205564,2184,24
 2184,0,0,2,0.7504512,4.8284273,3.6234992,1.0068426,2184,24
