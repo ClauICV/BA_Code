@@ -1,6 +1,6 @@
 import numpy as np
 
-class ForecastScenarioGenerator:
+class ForecastScenarioGenerator: #standard deviation
     """
     Generates deterministic, horizon-dependent Gaussian noise
     for electricity price and demand forecasts.
@@ -24,13 +24,14 @@ class ForecastScenarioGenerator:
         if schedule == "linear":
             sigma = self.sigma0 + (self.sigmaH - self.sigma0) * x
         elif schedule == "sqrt":
-            sigma = self.sigma0 + (self.sigmaH - self.sigma0) * np.sqrt(x)
+            sigma = self.sigma0 + (self.sigmaH - self.sigma0) * np.sqrt(x) #x es el progreso relativo del horizonte 
         else:
             raise ValueError(f"Unknown sigma schedule: {schedule}")
 
         self.sigma = np.maximum(sigma, 0.0).astype(np.float32)
 
     def generate_episode_noise(self, episode_len: int, episode_id: int) -> np.ndarray:
+        #normal distribution 
         """
         Returns standard normal eps with shape (episode_len, horizon_steps)
         Horizon-dependent sigma is applied in the environment
