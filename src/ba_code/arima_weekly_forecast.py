@@ -44,11 +44,16 @@ def forecast_weekday(
         method_kwargs={"maxiter": maxiter}
     )
 
-        # Check convergence of the initial fit.
+    # Check convergence of the initial fit.
+    fit_info = rolling_results.mle_retvals
+
     print(
-        "Initial fit converged:",
-        rolling_results.mle_retvals["converged"]
+        f"weekday={weekday} | "
+        f"converged={fit_info.get('converged')} | "
+        f"iterations={fit_info.get('iterations')} | "
+        f"function_calls={fit_info.get('fcalls')}"
     )
+ 
 
 
 
