@@ -73,7 +73,6 @@ def arima(
         next_observed_day = 0
 
         for position in positions:
-            # Add the already observed days between two Mondays, Tuesdays, etc.
             for observed_day in days[next_observed_day:position]:
                 history = pd.concat([history, observed_day])
                 if origin == "rolling":
