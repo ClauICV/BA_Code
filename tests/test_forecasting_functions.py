@@ -28,6 +28,9 @@ class Recorder:
         self.rf_predict_calls = []
         self.lqr_fit_calls = []
         self.lqr_predict_calls = []
+        self.naive_sktime_fit_histories = []
+        self.naive_sktime_update_histories = []
+        self.naive_sktime_forecast_histories = []
         self.figure_calls = []
         self.plot_calls = []
         self.title_calls = []
@@ -119,6 +122,70 @@ class FakeQuantileRegressor:
         return X[:, 0] + self.quantile
 
 
+class FakeNaiveForecaster:
+    def __init__(self, strategy="last", sp=1):
+        self.strategy = strategy
+        self.sp = sp
+        self.history = None
+
+    def fit(self, y):
+        self.history = pd.Series(y, dtype=float).copy()
+        RECORDER.naive_sktime_fit_histories.append(
+            (self.sp, self.history.copy())
+        )
+        return self
+
+    def predict(self, fh):
+        values = list(self.history.to_numpy())
+        forecast = []
+
+        for _ in np.asarray(fh).reshape(-1):
+            next_value = values[-self.sp]
+            forecast.append(next_value)
+            values.append(next_value)
+
+        RECORDER.naive_sktime_forecast_histories.append(
+            (self.sp, self.history.copy())
+        )
+        return pd.Series(forecast, dtype=float)
+
+    def update(self, y, update_params=False):
+        if update_params:
+            raise AssertionError("The no-refit path must use update_params=False.")
+
+        observed_values = pd.Series(y, dtype=float).copy()
+        self.history = pd.concat([self.history, observed_values])
+        RECORDER.naive_sktime_update_histories.append(
+            (self.sp, observed_values)
+        )
+        return self
+
+
+class FakeXAxis:
+    def set_major_locator(self, locator):
+        return None
+
+    def set_major_formatter(self, formatter):
+        return None
+
+
+class FakeAxes:
+    def __init__(self):
+        self.xaxis = FakeXAxis()
+
+
+class FakeDayLocator:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+
+class FakeDateFormatter:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+
 def fake_mean_absolute_error(y_true, predictions):
     return float(np.mean(np.abs(np.asarray(y_true) - np.asarray(predictions))))
 
@@ -158,8 +225,16 @@ def install_fake_dependencies():
     statsmodels_arima = types.ModuleType("statsmodels.tsa.arima")
     statsmodels_arima_model = types.ModuleType("statsmodels.tsa.arima.model")
     statsmodels_holtwinters = types.ModuleType("statsmodels.tsa.holtwinters")
+    sktime = types.ModuleType("sktime")
+    sktime_forecasting = types.ModuleType("sktime.forecasting")
+    sktime_forecasting_naive = types.ModuleType("sktime.forecasting.naive")
     matplotlib = types.ModuleType("matplotlib")
     pyplot = types.ModuleType("matplotlib.pyplot")
+    matplotlib_dates = types.ModuleType("matplotlib.dates")
+
+    sktime.__path__ = []
+    sktime_forecasting.__path__ = []
+    matplotlib.__path__ = []
 
     sklearn_ensemble.RandomForestRegressor = FakeRandomForestRegressor
     sklearn_linear_model.QuantileRegressor = FakeQuantileRegressor
@@ -168,13 +243,22 @@ def install_fake_dependencies():
     sklearn_metrics.median_absolute_error = fake_median_absolute_error
     statsmodels_arima_model.ARIMA = FakeARIMA
     statsmodels_holtwinters.ExponentialSmoothing = FakeExponentialSmoothing
+    sktime_forecasting_naive.NaiveForecaster = FakeNaiveForecaster
+    sktime.forecasting = sktime_forecasting
+    sktime_forecasting.naive = sktime_forecasting_naive
+    matplotlib.dates = matplotlib_dates
+    matplotlib_dates.DayLocator = FakeDayLocator
+    matplotlib_dates.DateFormatter = FakeDateFormatter
     pyplot.figure = fake_figure
     pyplot.plot = fake_plot
+    pyplot.gca = FakeAxes
     pyplot.title = fake_title
     pyplot.xlabel = lambda *args, **kwargs: None
     pyplot.ylabel = lambda *args, **kwargs: None
     pyplot.legend = lambda *args, **kwargs: None
     pyplot.grid = lambda *args, **kwargs: None
+    pyplot.xticks = lambda *args, **kwargs: None
+    pyplot.tight_layout = lambda *args, **kwargs: None
     pyplot.show = fake_show
 
     sys.modules.update(
@@ -188,8 +272,12 @@ def install_fake_dependencies():
             "statsmodels.tsa.arima": statsmodels_arima,
             "statsmodels.tsa.arima.model": statsmodels_arima_model,
             "statsmodels.tsa.holtwinters": statsmodels_holtwinters,
+            "sktime": sktime,
+            "sktime.forecasting": sktime_forecasting,
+            "sktime.forecasting.naive": sktime_forecasting_naive,
             "matplotlib": matplotlib,
             "matplotlib.pyplot": pyplot,
+            "matplotlib.dates": matplotlib_dates,
         }
     )
 
@@ -220,10 +308,24 @@ class ForecastingFunctionsTests(unittest.TestCase):
             index=test_index,
         )
 
-    def test_module_defines_only_the_six_requested_functions(self):
+    def test_module_defines_the_expected_public_functions(self):
         tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
         functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
-        self.assertEqual(functions, ["arima", "hw", "rf", "lqr", "metrics", "plot"])
+        self.assertEqual(
+            functions,
+            [
+                "naive_sktime",
+                "naive",
+                "arima",
+                "hw",
+                "rf",
+                "lqr",
+                "metrics",
+                "plot",
+                "plot_day_of_week",
+                "metrics_lqr",
+            ],
+        )
 
     def test_arima_weekly_refit_uses_the_first_week_and_an_expanding_window(self):
         predictions = self.module.arima(
@@ -442,11 +544,113 @@ class ForecastingFunctionsTests(unittest.TestCase):
                 fitting=False,
                 horizon_type="day_of_the_week",
             ),
+            self.module.naive(
+                self.train_set,
+                self.test_set,
+                lags=24,
+                horizon_type="day_of_the_week",
+            ),
+            self.module.naive_sktime(
+                self.train_set,
+                self.test_set,
+                lags=24,
+                fitting=False,
+                horizon_type="day_of_the_week",
+            ),
         ]
 
         for result in predictions:
             self.assertTrue(result.index.equals(self.test_set.index))
             self.assertEqual(len(result), len(self.test_set))
+
+    def test_all_weeks_returns_all_dates_for_every_model(self):
+        predictions = [
+            self.module.arima(
+                self.train_set,
+                self.test_set,
+                order=(1, 0, 0),
+                fitting=False,
+                horizon_type="all_weeks",
+            ),
+            self.module.hw(
+                self.train_set,
+                self.test_set,
+                seasonal_periods=24,
+                fitting=False,
+                horizon_type="all_weeks",
+            ),
+            self.module.rf(
+                self.train_set,
+                self.test_set,
+                lags=[1],
+                fitting=False,
+                horizon_type="all_weeks",
+            ),
+            self.module.lqr(
+                self.train_set,
+                self.test_set,
+                quantiles=[0.5],
+                lags=[1],
+                fitting=False,
+                horizon_type="all_weeks",
+            ),
+            self.module.naive(
+                self.train_set,
+                self.test_set,
+                lags=24,
+                horizon_type="all_weeks",
+            ),
+            self.module.naive_sktime(
+                self.train_set,
+                self.test_set,
+                lags=24,
+                fitting=False,
+                horizon_type="all_weeks",
+            ),
+        ]
+
+        for result in predictions:
+            self.assertTrue(result.index.equals(self.test_set.index))
+            self.assertEqual(len(result), len(self.test_set))
+
+    def test_naive_returns_one_column_per_selected_lag(self):
+        predictions = self.module.naive(
+            self.train_set,
+            self.test_set,
+            lags=[1, 24],
+            horizon_type="weekly",
+        )
+
+        self.assertTrue(predictions.index.equals(self.test_set.index[: 24 * 7]))
+        self.assertEqual(
+            list(predictions.columns),
+            ["naive_lag_1", "naive_lag_24"],
+        )
+        np.testing.assert_array_equal(
+            predictions["naive_lag_1"].iloc[:24].to_numpy(),
+            np.repeat(335.0, 24),
+        )
+        np.testing.assert_array_equal(
+            predictions["naive_lag_24"].iloc[:24].to_numpy(),
+            np.arange(312.0, 336.0),
+        )
+
+    def test_naive_sktime_returns_selected_lags_and_updates_history(self):
+        predictions = self.module.naive_sktime(
+            self.train_set,
+            self.test_set,
+            lags=[1, 24],
+            fitting=False,
+            horizon_type="weekly",
+        )
+
+        self.assertTrue(predictions.index.equals(self.test_set.index[: 24 * 7]))
+        self.assertEqual(
+            list(predictions.columns),
+            ["naive_sktime_lag_1", "naive_sktime_lag_24"],
+        )
+        self.assertEqual(len(RECORDER.naive_sktime_fit_histories), 2)
+        self.assertEqual(len(RECORDER.naive_sktime_update_histories), 14)
 
     def test_metrics_match_the_expected_values(self):
         index = pd.date_range("2024-02-01", periods=4, freq="h")
@@ -458,17 +662,19 @@ class ForecastingFunctionsTests(unittest.TestCase):
 
         self.assertEqual(result["MAE"], 1.0)
         self.assertAlmostEqual(result["RMSE"], np.sqrt(1.5))
-        self.assertEqual(result["MASE"], 1.0)
         self.assertEqual(result["MedAE"], 1.0)
+        self.assertNotIn("MASE", result)
 
-    def test_metrics_rejects_a_constant_training_series_for_mase(self):
+    def test_metrics_ignores_a_constant_training_series_without_mase(self):
         index = pd.date_range("2024-02-01", periods=2, freq="h")
         y_true = pd.Series([1.0, 2.0], index=index)
         predictions = pd.Series([1.0, 1.0], index=index)
         train_set = pd.Series([3.0, 3.0], index=pd.date_range("2024-01-01", periods=2, freq="h"))
 
-        with self.assertRaises(ValueError):
-            self.module.metrics(y_true, predictions, train_set)
+        result = self.module.metrics(y_true, predictions, train_set)
+
+        self.assertEqual(result["MAE"], 0.5)
+        self.assertNotIn("MASE", result)
 
     def test_metrics_aligns_the_actual_values_to_the_prediction_index(self):
         full_index = pd.date_range("2024-02-01", periods=4, freq="h")
@@ -479,6 +685,37 @@ class ForecastingFunctionsTests(unittest.TestCase):
         result = self.module.metrics(y_true, predictions, train_set)
 
         self.assertEqual(result["MAE"], 1.0)
+
+    def test_metrics_lqr_reports_point_and_interval_metrics(self):
+        index = pd.date_range("2024-02-01", periods=2, freq="h")
+        y_true = pd.Series([10.0, 20.0], index=index)
+        predictions = pd.DataFrame(
+            {
+                "q_0.1": [8.0, 19.0],
+                "q_0.5": [11.0, 18.0],
+                "q_0.9": [12.0, 22.0],
+            },
+            index=index,
+        )
+
+        result = self.module.metrics_lqr(
+            y_true,
+            predictions,
+            lower_quantile=0.10,
+            upper_quantile=0.90,
+        )
+
+        self.assertAlmostEqual(result["PinballLoss_q_0.10"], 0.15)
+        self.assertAlmostEqual(result["PinballLoss_q_0.50"], 0.75)
+        self.assertAlmostEqual(result["PinballLoss_q_0.90"], 0.20)
+        self.assertAlmostEqual(result["MAE_q_0.50"], 1.5)
+        self.assertAlmostEqual(result["RMSE_q_0.50"], np.sqrt(2.5))
+        self.assertAlmostEqual(result["MedAE_q_0.50"], 1.5)
+        self.assertEqual(result["NominalCoverage_0.10_0.90"], 0.8)
+        self.assertEqual(result["EmpiricalCoverage_0.10_0.90"], 1.0)
+        self.assertAlmostEqual(result["CoverageError_0.10_0.90"], 0.2)
+        self.assertAlmostEqual(result["MeanIntervalWidth_0.10_0.90"], 3.5)
+        self.assertEqual(result["QuantileCrossingRate_0.10_0.90"], 0.0)
 
     def test_plot_draws_the_actual_series_every_prediction_and_shows_the_figure(self):
         predictions = pd.DataFrame(
@@ -493,13 +730,42 @@ class ForecastingFunctionsTests(unittest.TestCase):
         self.assertEqual(RECORDER.title_calls[0][0][0], "Forecast comparison")
         self.assertEqual(RECORDER.show_calls, 1)
 
+    def test_plot_day_of_week_draws_one_continuous_weekday_series(self):
+        predictions = pd.DataFrame(
+            {
+                "q_0.1": self.test_set - 1,
+                "q_0.5": self.test_set + 1,
+            },
+            index=self.test_set.index,
+        )
+
+        self.module.plot_day_of_week(
+            self.test_set,
+            predictions,
+            day="Monday",
+            title="Monday forecasts",
+        )
+
+        self.assertEqual(len(RECORDER.figure_calls), 1)
+        self.assertEqual(len(RECORDER.plot_calls), 3)
+        self.assertEqual(RECORDER.title_calls[0][0][0], "Monday forecasts")
+        self.assertEqual(RECORDER.show_calls, 1)
+
     def test_invalid_configuration_and_incomplete_days_raise_errors(self):
         with self.assertRaises(ValueError):
             self.module.arima(self.train_set, self.test_set, order=(1, 0, 0), origin="invalid")
         with self.assertRaises(ValueError):
             self.module.rf(self.train_set, self.test_set, lags=[0])
         with self.assertRaises(ValueError):
+            self.module.naive(self.train_set, self.test_set, lags=[2])
+        with self.assertRaises(ValueError):
             self.module.arima(self.train_set, self.test_set.iloc[:-1], order=(1, 0, 0))
+        with self.assertRaises(ValueError):
+            self.module.plot_day_of_week(
+                self.test_set,
+                self.test_set,
+                day="not-a-weekday",
+            )
 
 
 if __name__ == "__main__":
